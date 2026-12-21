@@ -36,7 +36,7 @@ export default function PdfConverter() {
         const h = originalH * scale;
         pdf.addImage(data,"JPEG",(pw-w)/2,(ph-h)/2,w,h,undefined,"FAST");
       }
-      const safeName = pdfName.trim().replace(/\\.pdf$/i, "").replace(/[\\\\/:*?"<>|]/g, "-").trim() || "synctext-images";
+      const safeName = (pdfName.trim() || "synctext-images").replace(/\.pdf$/i, "").replace(/[:*?"<>|]/g, "-").split(String.fromCharCode(47)).join("-").split(String.fromCharCode(92)).join("-");
       pdf.save(safeName + ".pdf"); setMessage("PDF created with "+items.length+" page(s).");
     } catch(err){setMessage("Could not create PDF. Try smaller images.");} finally{setBusy(false);}
   };
