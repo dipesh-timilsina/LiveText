@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 import helmet from "helmet";
 import { createServer } from "http";
 import { Server } from "socket.io";
-import { randomInt, randomUUID } from "crypto";
+import { randomInt, randomUUID, timingSafeEqual } from "crypto";
 import path from "path";
 import multer from "multer";
 import { createClient } from "@supabase/supabase-js";
@@ -123,6 +123,29 @@ function handleUpload(req, res, next) {
         next();
     });
 }
+
+
+// ADMIN AUTHENTICATION — set ADMIN_SECRET in the backend environment.
+function requireAdmin(req, res, next) {
+    const configuredSecret = process.env.ADMIN_SECRET;
+    const suppliedSecret = req.get("x-admin-key") || "";
+    if (!configuredSecret || suppliedSecret.length !== configuredSecret.length) {
+        return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    if (!timingSafeEqual(Buffer.from(suppliedSecret), Buffer.from(configuredSecret))) {
+        return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    next();
+}
+
+
+// Track actual room access separately from content edits. This also upgrades existing databases.
+await pool.query(`
+    ALTER TABLE rooms
+    ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+`);
+await pool.query("UPDATE rooms SET last_activity_at = updated_at WHERE last_activity_at IS NULL");
 
 // ROOT ROUTE
 app.get("/", (req, res) => {
@@ -598,6 +621,59 @@ app.delete("/api/rooms/:roomKey", async (req, res) => {
     }
 });
 
+
+// HIDDEN ADMIN API — never expose room listings without the server-side admin secret.
+app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
+    try {
+        const days = Math.min(3650, Math.max(1, Number.parseInt(req.query.inactiveDays, 10) || 7));
+        const result = await pool.query(
+            `SELECT r.room_key, r.created_at, r.updated_at, r.last_activity_at,
+                    COUNT(a.id)::int AS attachment_count,
+                    COALESCE(SUM(a.file_size), 0)::bigint AS attachment_bytes
+             FROM rooms r
+             LEFT JOIN attachments a ON a.room_key = r.room_key
+             WHERE r.last_activity_at < NOW() - ($1::int * INTERVAL '1 day')
+             GROUP BY r.room_key
+             ORDER BY r.last_activity_at ASC`,
+            [days]
+        );
+        res.json({ success: true, inactiveDays: days, rooms: result.rows });
+    } catch (error) {
+        console.error("Admin room listing failed:", error);
+        res.status(500).json({ success: false, message: "Could not retrieve inactive rooms" });
+    }
+});
+
+app.delete("/api/admin/rooms/:roomKey", requireAdmin, async (req, res) => {
+    try {
+        const { roomKey } = req.params;
+        if (!isValidRoomKey(roomKey)) {
+            return res.status(400).json({ success: false, message: "Invalid room key" });
+        }
+        const attachments = await pool.query(
+            "SELECT storage_path FROM attachments WHERE room_key = $1",
+            [roomKey]
+        );
+        const storagePaths = attachments.rows.map(file => file.storage_path);
+        if (storagePaths.length) {
+            const { error } = await supabase.storage.from(BUCKET).remove(storagePaths);
+            if (error) throw error;
+        }
+        const result = await pool.query(
+            "DELETE FROM rooms WHERE room_key = $1 RETURNING room_key",
+            [roomKey]
+        );
+        if (!result.rows.length) {
+            return res.status(404).json({ success: false, message: "Room not found" });
+        }
+        io.to(roomKey).emit("room-deleted");
+        res.json({ success: true, message: "Inactive room and its files deleted" });
+    } catch (error) {
+        console.error("Admin room deletion failed:", error);
+        res.status(500).json({ success: false, message: "Could not delete room and its files" });
+    }
+});
+
 // SOCKET.IO CONNECTION
 io.on("connection", (socket) => {
     console.log("User connected:", socket.id);
@@ -624,6 +700,7 @@ io.on("connection", (socket) => {
             }
 
             socket.join(roomKey);
+            await pool.query("UPDATE rooms SET last_activity_at = NOW() WHERE room_key = $1", [roomKey]);
 
             callback?.({
                 success: true,
@@ -658,7 +735,7 @@ io.on("connection", (socket) => {
 
             const result = await pool.query(
                 `UPDATE rooms
-                 SET content = $1, updated_at = NOW()
+                 SET content = $1, updated_at = NOW(), last_activity_at = NOW()
                  WHERE room_key = $2
                  RETURNING room_key`,
                 [content, roomKey]
