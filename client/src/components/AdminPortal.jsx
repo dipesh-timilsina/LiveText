@@ -5,6 +5,7 @@ export default function AdminPortal() {
   const [secret, setSecret] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
   const [rooms, setRooms] = useState([]);
+  const [selected, setSelected] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -26,6 +27,7 @@ export default function AdminPortal() {
     try {
       const data = await request("/api/admin/rooms");
       setRooms(data.rooms || []);
+      setSelected([]);
       setAuthenticated(true);
     } catch (err) {
       setAuthenticated(false);
@@ -40,24 +42,39 @@ export default function AdminPortal() {
     await loadRooms();
   };
 
-  const removeRoom = async (room) => {
-    const warning = room.is_active
-      ? "This room currently has connected users. Deleting it will immediately remove the room and its uploaded files for everyone. Continue?"
-      : "Permanently delete room " + room.room_key + " and all its uploaded files? This cannot be undone.";
-    if (!window.confirm(warning)) return;
+  const deleteRooms = async (targets, confirmation) => {
+    if (!targets.length || !window.confirm(confirmation)) return;
     setBusy(true);
     setError("");
     setNotice("");
-    try {
-      await request("/api/admin/rooms/" + encodeURIComponent(room.room_key), { method: "DELETE" });
-      setRooms(current => current.filter(item => item.room_key !== room.room_key));
-      setNotice("Room " + room.room_key + " and its files were deleted.");
-    } catch (err) {
-      setError(err.message || "Could not delete room");
-    } finally {
-      setBusy(false);
+    const deleted = [];
+    const failed = [];
+    for (const room of targets) {
+      try {
+        await request("/api/admin/rooms/" + encodeURIComponent(room.room_key), { method: "DELETE" });
+        deleted.push(room.room_key);
+      } catch {
+        failed.push(room.room_key);
+      }
     }
+    setRooms(current => current.filter(room => !deleted.includes(room.room_key)));
+    setSelected(current => current.filter(key => !deleted.includes(key)));
+    if (failed.length) {
+      setError("Could not delete " + failed.length + " room(s): " + failed.join(", ") + ". Refresh and try again.");
+    }
+    if (deleted.length) {
+      setNotice("Successfully deleted " + deleted.length + " room(s), including their uploaded files.");
+    }
+    setBusy(false);
   };
+
+  const toggleRoom = (roomKey) => {
+    setSelected(current => current.includes(roomKey)
+      ? current.filter(key => key !== roomKey)
+      : [...current, roomKey]);
+  };
+
+  const allSelected = rooms.length > 0 && selected.length === rooms.length;
 
   const formatDate = value => new Date(value).toLocaleString();
   const formatBytes = value => {
@@ -86,15 +103,46 @@ export default function AdminPortal() {
           <button className="secondary" onClick={loadRooms} disabled={busy}>Refresh</button>
         </div>
         <div className="admin-summary"><strong>{rooms.length}</strong><span>total room(s)</span></div>
-        {busy ? <p className="admin-empty">Loading rooms…</p> : rooms.length === 0 ? <p className="admin-empty">There are no rooms in the database.</p> :
+        {rooms.length > 0 && <div className="admin-bulk-controls">
+          <label className="admin-select-all">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={e => setSelected(e.target.checked ? rooms.map(room => room.room_key) : [])}
+              disabled={busy}
+            />
+            Select all ({rooms.length})
+          </label>
+          <span>{selected.length} selected</span>
+          <button className="delete-button" onClick={() => deleteRooms(
+            rooms.filter(room => selected.includes(room.room_key)),
+            "Permanently delete " + selected.length + " selected room(s) and all their uploaded files? This cannot be undone."
+          )} disabled={busy || selected.length === 0}>
+            Delete Selected
+          </button>
+          <button className="delete-button" onClick={() => deleteRooms(
+            rooms,
+            "DANGER: Permanently delete ALL " + rooms.length + " rooms and every uploaded file in them? This cannot be undone."
+          )} disabled={busy || rooms.length === 0}>
+            Delete All
+          </button>
+        </div>}
+        {busy ? <p className="admin-empty">Working…</p> : rooms.length === 0 ? <p className="admin-empty">There are no rooms in the database.</p> :
           <div className="admin-room-list">{rooms.map(room => <article className="admin-room" key={room.room_key}>
+            <label className="admin-room-check">
+              <input type="checkbox" checked={selected.includes(room.room_key)} onChange={() => toggleRoom(room.room_key)} disabled={busy} />
+            </label>
             <div className="admin-room-main">
               <strong>Room {room.room_key} <span className={room.is_active ? "admin-status active" : "admin-status"}>{room.is_active ? "Active now" : "Inactive"}</span></strong>
               <small>Last active: {formatDate(room.last_activity_at)}</small>
               <small>Created: {formatDate(room.created_at)}</small>
               <small>{room.attachment_count} file(s) · {formatBytes(room.attachment_bytes)}</small>
             </div>
-            <button className="delete-button" onClick={() => removeRoom(room)} disabled={busy}>Delete Room</button>
+            <button className="delete-button" onClick={() => deleteRooms(
+              [room],
+              (room.is_active ? "This room currently has connected users. " : "") +
+              "Permanently delete room " + room.room_key + " and all its uploaded files? This cannot be undone."
+            )} disabled={busy}>Delete Room</button>
           </article>)}</div>
         }
       </>}
