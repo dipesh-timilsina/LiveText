@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from "react";
 import "./App.css";
 import PdfConverter from "./components/PdfConverter.jsx";
+import AdminPortal from "./components/AdminPortal.jsx";
 
 import {
     createRoom,
@@ -468,6 +469,8 @@ function App() {
 
         disconnectSocket();
     };
+
+    if (window.location.pathname === "/_room-admin") return <AdminPortal />;
 
     return (
         <div className="app">
