@@ -1,6 +1,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import "./App.css";
+import PdfConverter from "./components/PdfConverter.jsx";
 
 import {
     createRoom,
@@ -220,48 +221,39 @@ function App() {
         setSaveStatus("Editing...");
     };
 
-    // UPLOAD FILE
+    // UPLOAD MULTIPLE FILES
     const handleFileUpload = async (e) => {
-        const file = e.target.files?.[0];
-
-        if (!file || !roomKey) return;
-
+        const files = Array.from(e.target.files || []);
+        if (!files.length || !roomKey) return;
         e.target.value = "";
-
-        if (file.size > MAX_FILE_SIZE) {
-            setError("File size cannot exceed 50 MB.");
+        const valid = files.filter((file) => file.size <= MAX_FILE_SIZE);
+        const rejected = files.length - valid.length;
+        if (!valid.length) {
+            setError("Each file must be 50 MB or smaller.");
             return;
         }
-
-        try {
-            setUploading(true);
-            setError("");
-            setStatus("Uploading file...");
-
-            const formData = new FormData();
-            formData.append("file", file);
-
-            const result = await attachmentRequest(
-                `/api/rooms/${encodeURIComponent(roomKey)}/attachments`,
-                {
-                    method: "POST",
-                    body: formData
-                }
-            );
-
-            setAttachments((previous) => [
-                result.attachment,
-                ...previous
-            ]);
-
-            setStatus("File uploaded successfully!");
-
-        } catch (err) {
-            setError(err.message || "File upload failed");
-            setStatus("");
-        } finally {
-            setUploading(false);
+        setUploading(true);
+        setError(rejected ? rejected + " file(s) skipped because they exceed 50 MB." : "");
+        let uploaded = 0;
+        const failures = [];
+        for (const file of valid) {
+            try {
+                setStatus("Uploading " + (uploaded + 1) + " of " + valid.length + ": " + file.name);
+                const formData = new FormData();
+                formData.append("file", file);
+                const result = await attachmentRequest(
+                    "/api/rooms/" + encodeURIComponent(roomKey) + "/attachments",
+                    { method: "POST", body: formData }
+                );
+                setAttachments((previous) => [result.attachment, ...previous]);
+                uploaded += 1;
+            } catch (uploadError) {
+                failures.push(file.name + ": " + uploadError.message);
+            }
         }
+        setStatus(uploaded + " of " + valid.length + " file(s) uploaded successfully.");
+        if (failures.length) setError(failures.join(" | "));
+        setUploading(false);
     };
 
     // DOWNLOAD FILE
@@ -594,6 +586,8 @@ function App() {
 
                     </div>
 
+                    <PdfConverter />
+
                     {/* FILE SHARING SECTION */}
                     <section className="attachments-section">
 
@@ -611,20 +605,21 @@ function App() {
                                 onClick={() => fileInputRef.current?.click()}
                                 disabled={uploading || loading}
                             >
-                                {uploading ? "Uploading..." : "+ Upload File"}
+                                {uploading ? "Uploading..." : "+ Upload Files"}
                             </button>
                         </div>
 
                         <input
                             ref={fileInputRef}
                             type="file"
+                            multiple
                             accept={API_FILE_TYPES}
                             onChange={handleFileUpload}
                             style={{ display: "none" }}
                         />
 
                         <p className="file-limit">
-                            Maximum file size: 50 MB.
+                            Select multiple files at once. Maximum 50 MB per file.
                             Supported: PDF, Word, TXT, CSV, images and ZIP.
                         </p>
 
