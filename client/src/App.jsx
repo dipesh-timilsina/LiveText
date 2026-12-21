@@ -256,17 +256,45 @@ function App() {
         setUploading(false);
     };
 
-    // CREATE AND SHARE A PDF IN THE CURRENT ROOM
-    const handleSharePdf = async (blob, filename) => {
-        if (!roomKey) throw new Error("Join a room before sharing a PDF.");
+    // UPLOAD A GENERATED PDF TO A ROOM
+    const uploadPdfToRoom = async (key, blob, filename) => {
         const formData = new FormData();
         formData.append("file", blob, filename);
         const result = await attachmentRequest(
-            "/api/rooms/" + encodeURIComponent(roomKey) + "/attachments",
+            "/api/rooms/" + encodeURIComponent(key) + "/attachments",
             { method: "POST", body: formData }
         );
         setAttachments((previous) => [result.attachment, ...previous]);
         setStatus(filename + " shared successfully in this room.");
+    };
+
+    const handleSharePdf = async (blob, filename) => {
+        if (!roomKey) throw new Error("There is no active room to share this PDF in.");
+        await uploadPdfToRoom(roomKey, blob, filename);
+    };
+
+    // Create a room automatically when the user chooses Create Room & Share.
+    const handleCreateRoomAndSharePdf = async (blob, filename) => {
+        setLoading(true);
+        setError("");
+        try {
+            const result = await createRoom();
+            connectSocket();
+            const joined = await joinRoom(result.roomKey);
+            firstSave.current = true;
+            pendingLocalSave.current = false;
+            localTypingUntil.current = 0;
+            setContent(joined.content || "");
+            setAttachments([]);
+            setRoomKey(result.roomKey);
+            await uploadPdfToRoom(result.roomKey, blob, filename);
+            setStatus("Room created. " + filename + " is now shared with anyone who has the room key.");
+        } catch (err) {
+            disconnectSocket();
+            throw err;
+        } finally {
+            setLoading(false);
+        }
     };
 
     // DOWNLOAD FILE
@@ -531,6 +559,8 @@ function App() {
                     {error && <div className="error">{error}</div>}
                     {status && <div className="message">{status}</div>}
 
+                    <PdfConverter onShare={handleSharePdf} onCreateRoomAndShare={handleCreateRoomAndSharePdf} hasRoom={false} />
+
                 </main>
 
             ) : (
@@ -599,7 +629,7 @@ function App() {
 
                     </div>
 
-                    <PdfConverter onShare={handleSharePdf} />
+                    <PdfConverter onShare={handleSharePdf} onCreateRoomAndShare={handleCreateRoomAndSharePdf} hasRoom={true} />
 
                     {/* FILE SHARING SECTION */}
                     <section className="attachments-section">
