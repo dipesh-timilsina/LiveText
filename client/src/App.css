@@ -444,3 +444,10 @@ footer span {
 @media(max-width:600px){.attachments-header{flex-direction:column}.attachments-header .primary{width:100%}.attachment-item{align-items:flex-start;flex-direction:column}.attachment-actions{width:100%}.attachment-actions button{flex:1}.pdf-settings{grid-template-columns:1fr}.pdf-image-item{flex-wrap:wrap}.pdf-image-name{min-width:calc(100% - 70px)}.pdf-image-actions{width:100%}.pdf-image-actions button{flex:1}}
 
 .pdf-name-field input{margin:0;padding:10px 8px;font-size:12px;min-width:0}
+
+
+.pdf-action-buttons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.pdf-action-buttons button{width:100%;padding:12px 8px;font-size:12px}
+.pdf-created{display:flex;flex-direction:column;gap:12px}
+.pdf-created p{margin:0;color:#9aa9c0;font-size:13px;line-height:1.6}
+@media(max-width:600px){.pdf-action-buttons{grid-template-columns:1fr}.pdf-action-buttons button{width:100%}}
