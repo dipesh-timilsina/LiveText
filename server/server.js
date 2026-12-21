@@ -129,11 +129,12 @@ function handleUpload(req, res, next) {
 function requireAdmin(req, res, next) {
     const configuredSecret = process.env.ADMIN_SECRET;
     const suppliedSecret = req.get("x-admin-key") || "";
-    if (!configuredSecret || suppliedSecret.length !== configuredSecret.length) {
+    if (!configuredSecret) {
         return res.status(401).json({ success: false, message: "Unauthorized" });
     }
-
-    if (!timingSafeEqual(Buffer.from(suppliedSecret), Buffer.from(configuredSecret))) {
+    const suppliedBuffer = Buffer.from(suppliedSecret);
+    const configuredBuffer = Buffer.from(configuredSecret);
+    if (suppliedBuffer.length !== configuredBuffer.length || !timingSafeEqual(suppliedBuffer, configuredBuffer)) {
         return res.status(401).json({ success: false, message: "Unauthorized" });
     }
     next();
