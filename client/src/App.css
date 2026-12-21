@@ -451,3 +451,26 @@ footer span {
 .pdf-created{display:flex;flex-direction:column;gap:12px}
 .pdf-created p{margin:0;color:#9aa9c0;font-size:13px;line-height:1.6}
 @media(max-width:600px){.pdf-action-buttons{grid-template-columns:1fr}.pdf-action-buttons button{width:100%}}
+
+
+/* Hidden room administration console */
+.admin-page{min-height:100vh;width:100%;max-width:900px;margin:0 auto;padding:42px 20px;color:#f2f5fc}
+.admin-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}
+.admin-brand{font-size:22px;font-weight:800;color:#f2f5fc;text-decoration:none}.admin-brand span{color:#8494ad;font-weight:500}
+.admin-lock{font-size:10px;letter-spacing:1.4px;color:#55dba0;border:1px solid rgba(85,219,160,.25);padding:7px 10px;border-radius:20px}
+.admin-panel{background:rgba(17,28,48,.95);border:1px solid #263750;border-radius:16px;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.admin-panel h1{font-size:26px;margin-bottom:8px}.admin-panel>p{color:#9aa9c0;font-size:14px;line-height:1.7;margin-bottom:24px}
+.admin-login{max-width:420px}.admin-login label,.admin-controls label{display:flex;flex-direction:column;gap:8px;color:#a5b2c8;font-size:12px;margin-bottom:10px}
+.admin-login .primary{margin-top:4px}
+.admin-controls{display:flex;align-items:end;gap:12px;margin:22px 0}
+.admin-controls label{margin:0;min-width:220px}
+.admin-controls select{padding:11px;color:#f2f5fc;background:#080f1d;border:1px solid #344660;border-radius:8px}
+.admin-summary{display:flex;align-items:baseline;gap:9px;padding:15px 0;border-bottom:1px solid #293b55;color:#9aa9c0;font-size:13px}
+.admin-summary strong{font-size:28px;color:#54c7ff}
+.admin-room-list{display:flex;flex-direction:column;gap:10px;margin-top:15px}
+.admin-room{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:15px;background:#080f1d;border:1px solid #293b55;border-radius:10px}
+.admin-room-main{display:flex;flex-direction:column;gap:6px;min-width:0}.admin-room-main strong{font-size:14px}.admin-room-main small{font-size:11px;color:#8494ad}
+.admin-room .delete-button{white-space:nowrap}
+.admin-empty{padding:22px;text-align:center;color:#9aa9c0;background:#080f1d;border:1px dashed #344660;border-radius:9px}
+.admin-footnote{text-align:center;color:#718096;font-size:11px;margin-top:18px}
+@media(max-width:600px){.admin-page{padding:25px 14px}.admin-panel{padding:20px}.admin-controls{align-items:stretch;flex-direction:column}.admin-controls label{min-width:0}.admin-room{align-items:flex-start;flex-direction:column}.admin-room .delete-button{width:100%}}
