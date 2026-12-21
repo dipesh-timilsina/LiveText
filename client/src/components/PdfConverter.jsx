@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 export default function PdfConverter() {
   const [items, setItems] = useState([]);
   const [orientation, setOrientation] = useState("portrait");
-  const [fit, setFit] = useState("contain");
+  const [pdfName, setPdfName] = useState("synctext-images");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const input = useRef(null);
@@ -26,26 +26,32 @@ export default function PdfConverter() {
         if(i)pdf.addPage("a4",orientation);
         const data=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{const c=document.createElement("canvas");c.width=img.naturalWidth;c.height=img.naturalHeight;const ctx=c.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0);resolve(c.toDataURL("image/jpeg",.94));};img.onerror=reject;img.src=items[i].url;});
         const img=new Image(); await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=data;});
-        const maxW=pw-2*margin,maxH=ph-2*margin,ratio=img.naturalWidth/img.naturalHeight;
-        let w=maxW,h=maxH;
-        if(fit==="contain"){if(w/h>ratio)w=h*ratio;else h=w/ratio;}else{if(w/h<ratio)w=h*ratio;else h=w/ratio;}
+        // Native image pixels are interpreted at 96 DPI. Preserve the
+        // original physical dimensions and proportions; only shrink if oversized.
+        const mmPerPixel = 25.4 / 96;
+        const originalW = img.naturalWidth * mmPerPixel;
+        const originalH = img.naturalHeight * mmPerPixel;
+        const scale = Math.min(1, (pw - margin * 2) / originalW, (ph - margin * 2) / originalH);
+        const w = originalW * scale;
+        const h = originalH * scale;
         pdf.addImage(data,"JPEG",(pw-w)/2,(ph-h)/2,w,h,undefined,"FAST");
       }
-      pdf.save("synctext-images.pdf"); setMessage("PDF created with "+items.length+" page(s).");
+      const safeName = pdfName.trim().replace(/\\.pdf$/i, "").replace(/[\\\\/:*?"<>|]/g, "-").trim() || "synctext-images";
+      pdf.save(safeName + ".pdf"); setMessage("PDF created with "+items.length+" page(s).");
     } catch(err){setMessage("Could not create PDF. Try smaller images.");} finally{setBusy(false);}
   };
   return <section className="pdf-tool">
-    <div className="pdf-tool-heading"><div><h2>Images to PDF</h2><p>Combine images into one PDF. Conversion happens in your browser.</p></div><span className="pdf-tool-icon">PDF</span></div>
+    <div className="pdf-tool-heading"><div><h2>Images to PDF</h2><p>Keep each image's original proportions and size. Images are only reduced when they are too large for the page.</p></div><span className="pdf-tool-icon">PDF</span></div>
     <button className="secondary pdf-select" onClick={()=>input.current&&input.current.click()}>+ Select Images</button>
     <input ref={input} type="file" accept="image/*" multiple hidden onChange={add}/>
     {items.length>0 && <><div className="pdf-settings">
       <label>Page size<select disabled><option>A4</option></select></label>
       <label>Orientation<select value={orientation} onChange={e=>setOrientation(e.target.value)}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
-      <label>Image fit<select value={fit} onChange={e=>setFit(e.target.value)}><option value="contain">Fit in page (no crop)</option><option value="cover">Fill page (crop edges)</option></select></label>
+      <label className="pdf-name-field">PDF file name<input type="text" value={pdfName} onChange={e=>setPdfName(e.target.value)} placeholder="Enter PDF name" maxLength={100}/></label>
     </div><div className="pdf-image-list">{items.map((item,i)=><div className="pdf-image-item" key={item.id}>
       <img src={item.url} alt="Selected image"/><div className="pdf-image-name"><strong>{i+1}. {item.file.name}</strong><small>{(item.file.size/1048576).toFixed(2)} MB</small></div>
       <div className="pdf-image-actions"><button className="secondary" onClick={()=>move(i,-1)} disabled={!i}>↑</button><button className="secondary" onClick={()=>move(i,1)} disabled={i===items.length-1}>↓</button><button className="delete-button" onClick={()=>remove(item.id)}>Remove</button></div>
-    </div>)}</div><div className="pdf-bottom"><small>{items.length} image(s) · one image per page</small><button className="primary" onClick={convert} disabled={busy}>{busy?"Creating PDF...":"Convert & Download PDF"}</button></div></>}
+    </div>)}</div><div className="pdf-bottom"><small>{items.length} image(s) · one image per page · no enlargement</small><button className="primary" onClick={convert} disabled={busy}>{busy?"Creating PDF...":"Convert & Download PDF"}</button></div></>}
     {message && <div className="message">{message}</div>}
   </section>;
 }
