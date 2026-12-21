@@ -4,7 +4,6 @@ import API_URL from "../services/api";
 export default function AdminPortal() {
   const [secret, setSecret] = useState("");
   const [authenticated, setAuthenticated] = useState(false);
-  const [days, setDays] = useState("7");
   const [rooms, setRooms] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,12 +19,12 @@ export default function AdminPortal() {
     return data;
   };
 
-  const loadRooms = useCallback(async (period = days) => {
+  const loadRooms = useCallback(async () => {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const data = await request("/api/admin/rooms?inactiveDays=" + encodeURIComponent(period));
+      const data = await request("/api/admin/rooms");
       setRooms(data.rooms || []);
       setAuthenticated(true);
     } catch (err) {
@@ -34,15 +33,18 @@ export default function AdminPortal() {
     } finally {
       setBusy(false);
     }
-  }, [secret, days]);
+  }, [secret]);
 
   const login = async (e) => {
     e.preventDefault();
-    await loadRooms(days);
+    await loadRooms();
   };
 
   const removeRoom = async (room) => {
-    if (!window.confirm("Permanently delete room " + room.room_key + " and all its uploaded files? This cannot be undone.")) return;
+    const warning = room.is_active
+      ? "This room currently has connected users. Deleting it will immediately remove the room and its uploaded files for everyone. Continue?"
+      : "Permanently delete room " + room.room_key + " and all its uploaded files? This cannot be undone.";
+    if (!window.confirm(warning)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -73,30 +75,21 @@ export default function AdminPortal() {
     </div>
     <section className="admin-panel">
       <h1>Room management</h1>
-      <p>Review rooms that have had no recent activity and remove old rooms with their stored files.</p>
+      <p>View every room currently stored in SyncText, check its activity and storage, and delete rooms you no longer need.</p>
       {!authenticated ? <form onSubmit={login} className="admin-login">
         <label>Admin access key</label>
         <input type="password" autoComplete="current-password" value={secret} onChange={e => setSecret(e.target.value)} placeholder="Enter admin secret" required />
         <button className="primary" disabled={busy}>{busy ? "Verifying..." : "Open Admin Portal"}</button>
       </form> : <>
         <div className="admin-controls">
-          <label>Inactive for
-            <select value={days} onChange={e => { setDays(e.target.value); loadRooms(e.target.value); }}>
-              <option value="1">More than 1 day</option>
-              <option value="3">More than 3 days</option>
-              <option value="7">More than 7 days</option>
-              <option value="14">More than 14 days</option>
-              <option value="30">More than 30 days</option>
-              <option value="90">More than 90 days</option>
-            </select>
-          </label>
-          <button className="secondary" onClick={() => loadRooms(days)} disabled={busy}>Refresh</button>
+          <span>All rooms</span>
+          <button className="secondary" onClick={loadRooms} disabled={busy}>Refresh</button>
         </div>
-        <div className="admin-summary"><strong>{rooms.length}</strong><span>inactive room(s)</span></div>
-        {busy ? <p className="admin-empty">Loading rooms…</p> : rooms.length === 0 ? <p className="admin-empty">No rooms match this inactivity period.</p> :
+        <div className="admin-summary"><strong>{rooms.length}</strong><span>total room(s)</span></div>
+        {busy ? <p className="admin-empty">Loading rooms…</p> : rooms.length === 0 ? <p className="admin-empty">There are no rooms in the database.</p> :
           <div className="admin-room-list">{rooms.map(room => <article className="admin-room" key={room.room_key}>
             <div className="admin-room-main">
-              <strong>Room {room.room_key}</strong>
+              <strong>Room {room.room_key} <span className={room.is_active ? "admin-status active" : "admin-status"}>{room.is_active ? "Active now" : "Inactive"}</span></strong>
               <small>Last active: {formatDate(room.last_activity_at)}</small>
               <small>Created: {formatDate(room.created_at)}</small>
               <small>{room.attachment_count} file(s) · {formatBytes(room.attachment_bytes)}</small>
