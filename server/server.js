@@ -143,9 +143,14 @@ function requireAdmin(req, res, next) {
 // Track actual room access separately from content edits. This also upgrades existing databases.
 await pool.query(`
     ALTER TABLE rooms
-    ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ
 `);
-await pool.query("UPDATE rooms SET last_activity_at = updated_at WHERE last_activity_at IS NULL");
+await pool.query("UPDATE rooms SET last_activity_at = COALESCE(last_activity_at, updated_at)");
+await pool.query(`
+    ALTER TABLE rooms
+    ALTER COLUMN last_activity_at SET DEFAULT NOW(),
+    ALTER COLUMN last_activity_at SET NOT NULL
+`);
 
 // ROOT ROUTE
 app.get("/", (req, res) => {
