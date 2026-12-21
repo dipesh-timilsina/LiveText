@@ -631,7 +631,6 @@ app.delete("/api/rooms/:roomKey", async (req, res) => {
 // HIDDEN ADMIN API — never expose room listings without the server-side admin secret.
 app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
     try {
-        const days = Math.min(3650, Math.max(1, Number.parseInt(req.query.inactiveDays, 10) || 7));
         const activeRoomKeys = Array.from(io.sockets.adapter.rooms.entries())
             .filter(([key, members]) => isValidRoomKey(key) && members.size > 0)
             .map(([key]) => key);
@@ -641,13 +640,15 @@ app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
                     COALESCE(SUM(a.file_size), 0)::bigint AS attachment_bytes
              FROM rooms r
              LEFT JOIN attachments a ON a.room_key = r.room_key
-             WHERE r.last_activity_at < NOW() - ($1::int * INTERVAL '1 day')
-               AND NOT (r.room_key = ANY($2::text[]))
              GROUP BY r.room_key, r.created_at, r.updated_at, r.last_activity_at
-             ORDER BY r.last_activity_at ASC`,
-            [days, activeRoomKeys]
+             ORDER BY r.last_activity_at DESC`
         );
-        res.json({ success: true, inactiveDays: days, rooms: result.rows });
+        const activeSet = new Set(activeRoomKeys);
+        const rooms = result.rows.map(room => ({
+            ...room,
+            is_active: activeSet.has(room.room_key)
+        }));
+        res.json({ success: true, totalRooms: rooms.length, rooms });
     } catch (error) {
         console.error("Admin room listing failed:", error);
         res.status(500).json({ success: false, message: "Could not retrieve inactive rooms" });
