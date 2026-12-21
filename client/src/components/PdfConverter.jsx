@@ -1,57 +1,150 @@
 import { useRef, useState } from "react";
 
-export default function PdfConverter() {
+export default function PdfConverter({ onShare }) {
   const [items, setItems] = useState([]);
   const [orientation, setOrientation] = useState("portrait");
+  const [pageMode, setPageMode] = useState("fit");
   const [pdfName, setPdfName] = useState("synctext-images");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [shared, setShared] = useState(false);
   const input = useRef(null);
+
   const add = (e) => {
-    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith("image/") && f.size <= 25*1024*1024);
+    const selected = Array.from(e.target.files || []);
+    const valid = selected.filter(f => f.type.startsWith("image/") && f.size <= 25 * 1024 * 1024);
     e.target.value = "";
-    setItems(old => [...old, ...files.map(file => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+    if (selected.length !== valid.length) setMessage("Some files were skipped. Images must be 25 MB or smaller.");
+    setItems(old => [...old, ...valid.map(file => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+    setShared(false);
   };
-  const remove = id => setItems(old => { const item=old.find(x=>x.id===id); if(item) URL.revokeObjectURL(item.url); return old.filter(x=>x.id!==id); });
-  const move = (i,d) => setItems(old => { const n=[...old], j=i+d; if(j<0||j>=n.length)return old; [n[i],n[j]]=[n[j],n[i]]; return n; });
-  const convert = async () => {
-    const JsPDF=window.jspdf && window.jspdf.jsPDF;
-    if(!JsPDF){setMessage("PDF library did not load. Refresh and try again.");return;}
-    if(!items.length)return;
-    setBusy(true); setMessage("");
+
+  const remove = id => setItems(old => {
+    const item = old.find(x => x.id === id);
+    if (item) URL.revokeObjectURL(item.url);
+    return old.filter(x => x.id !== id);
+  });
+
+  const move = (i, d) => setItems(old => {
+    const n = [...old], j = i + d;
+    if (j < 0 || j >= n.length) return old;
+    [n[i], n[j]] = [n[j], n[i]];
+    return n;
+  });
+
+  const makePdf = async () => {
+    const JsPDF = window.jspdf && window.jspdf.jsPDF;
+    if (!JsPDF) { setMessage("PDF library did not load. Refresh and try again."); return; }
+    if (!items.length || !onShare) return;
+    setBusy(true);
+    setMessage("");
     try {
-      const pdf=new JsPDF({orientation,unit:"mm",format:"a4",compress:true});
-      const pw=pdf.internal.pageSize.getWidth(), ph=pdf.internal.pageSize.getHeight(), margin=8;
-      for(let i=0;i<items.length;i++){
-        if(i)pdf.addPage("a4",orientation);
-        const data=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{const c=document.createElement("canvas");c.width=img.naturalWidth;c.height=img.naturalHeight;const ctx=c.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0);resolve(c.toDataURL("image/jpeg",.94));};img.onerror=reject;img.src=items[i].url;});
-        const img=new Image(); await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=data;});
-        // Native image pixels are interpreted at 96 DPI. Preserve the
-        // original physical dimensions and proportions; only shrink if oversized.
-        const mmPerPixel = 25.4 / 96;
-        const originalW = img.naturalWidth * mmPerPixel;
-        const originalH = img.naturalHeight * mmPerPixel;
-        const scale = Math.min(1, (pw - margin * 2) / originalW, (ph - margin * 2) / originalH);
-        const w = originalW * scale;
-        const h = originalH * scale;
-        pdf.addImage(data,"JPEG",(pw-w)/2,(ph-h)/2,w,h,undefined,"FAST");
+      const pdf = new JsPDF({ orientation, unit: "mm", format: "a4", compress: true });
+      const pageW = pdf.internal.pageSize.getWidth();
+      const pageH = pdf.internal.pageSize.getHeight();
+      const margin = 8, gap = 4;
+      const usableW = pageW - margin * 2, usableH = pageH - margin * 2;
+      let x = margin, y = margin, rowH = 0, pageHasImage = false;
+
+      for (const item of items) {
+        const image = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#fff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0);
+            resolve({ data: canvas.toDataURL("image/jpeg", 0.94), width: img.naturalWidth, height: img.naturalHeight });
+          };
+          img.onerror = reject;
+          img.src = item.url;
+        });
+
+        const naturalW = image.width * 25.4 / 96;
+        const naturalH = image.height * 25.4 / 96;
+        const scale = Math.min(1, usableW / naturalW, usableH / naturalH);
+        const w = naturalW * scale, h = naturalH * scale;
+
+        if (pageMode === "separate") {
+          if (pageHasImage) pdf.addPage("a4", orientation);
+          pdf.addImage(image.data, "JPEG", (pageW - w) / 2, (pageH - h) / 2, w, h, undefined, "FAST");
+          pageHasImage = true;
+          continue;
+        }
+
+        if (x + w > margin + usableW + 0.01) {
+          x = margin;
+          y += rowH + gap;
+          rowH = 0;
+        }
+        if (y + h > margin + usableH + 0.01) {
+          pdf.addPage("a4", orientation);
+          x = margin;
+          y = margin;
+          rowH = 0;
+          pageHasImage = false;
+        }
+        pdf.addImage(image.data, "JPEG", x, y, w, h, undefined, "FAST");
+        x += w + gap;
+        rowH = Math.max(rowH, h);
+        pageHasImage = true;
       }
+
       const safeName = (pdfName.trim() || "synctext-images").replace(/\.pdf$/i, "").replace(/[:*?"<>|]/g, "-").split(String.fromCharCode(47)).join("-").split(String.fromCharCode(92)).join("-");
-      pdf.save(safeName + ".pdf"); setMessage("PDF created with "+items.length+" page(s).");
-    } catch(err){setMessage("Could not create PDF. Try smaller images.");} finally{setBusy(false);}
+      await onShare(pdf.output("blob"), safeName + ".pdf");
+      setShared(true);
+      setMessage("PDF shared successfully in this room.");
+    } catch (err) {
+      setMessage(err.message || "Could not create or share the PDF. Try smaller images.");
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const startAnother = () => {
+    items.forEach(item => URL.revokeObjectURL(item.url));
+    setItems([]);
+    setShared(false);
+    setMessage("");
+    setPdfName("synctext-images");
+    if (input.current) input.current.value = "";
+  };
+
   return <section className="pdf-tool">
-    <div className="pdf-tool-heading"><div><h2>Images to PDF</h2><p>Keep each image's original proportions and size. Images are only reduced when they are too large for the page.</p></div><span className="pdf-tool-icon">PDF</span></div>
-    <button className="secondary pdf-select" onClick={()=>input.current&&input.current.click()}>+ Select Images</button>
-    <input ref={input} type="file" accept="image/*" multiple hidden onChange={add}/>
-    {items.length>0 && <><div className="pdf-settings">
-      <label>Page size<select disabled><option>A4</option></select></label>
-      <label>Orientation<select value={orientation} onChange={e=>setOrientation(e.target.value)}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
-      <label className="pdf-name-field">PDF file name<input type="text" value={pdfName} onChange={e=>setPdfName(e.target.value)} placeholder="Enter PDF name" maxLength={100}/></label>
-    </div><div className="pdf-image-list">{items.map((item,i)=><div className="pdf-image-item" key={item.id}>
-      <img src={item.url} alt="Selected image"/><div className="pdf-image-name"><strong>{i+1}. {item.file.name}</strong><small>{(item.file.size/1048576).toFixed(2)} MB</small></div>
-      <div className="pdf-image-actions"><button className="secondary" onClick={()=>move(i,-1)} disabled={!i}>↑</button><button className="secondary" onClick={()=>move(i,1)} disabled={i===items.length-1}>↓</button><button className="delete-button" onClick={()=>remove(item.id)}>Remove</button></div>
-    </div>)}</div><div className="pdf-bottom"><small>{items.length} image(s) · one image per page · no enlargement</small><button className="primary" onClick={convert} disabled={busy}>{busy?"Creating PDF...":"Convert & Download PDF"}</button></div></>}
+    <div className="pdf-tool-heading">
+      <div><h2>Images to PDF</h2><p>Create a PDF and share it directly with everyone in this room.</p></div>
+      <span className="pdf-tool-icon">PDF</span>
+    </div>
+    {!shared ? <>
+      <button className="secondary pdf-select" onClick={() => input.current?.click()}>+ Select Images</button>
+      <input ref={input} type="file" accept="image/*" multiple hidden onChange={add}/>
+      {items.length > 0 && <>
+        <div className="pdf-settings">
+          <label>Orientation<select value={orientation} onChange={e => setOrientation(e.target.value)}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+          <label>Image layout<select value={pageMode} onChange={e => setPageMode(e.target.value)}><option value="fit">Multiple images per page (fit when possible)</option><option value="separate">Each image on a separate page</option></select></label>
+          <label className="pdf-name-field">PDF file name<input type="text" value={pdfName} onChange={e => setPdfName(e.target.value)} placeholder="Enter PDF name" maxLength={100}/></label>
+        </div>
+        <div className="pdf-image-list">{items.map((item, i) => <div className="pdf-image-item" key={item.id}>
+          <img src={item.url} alt="Selected image"/>
+          <div className="pdf-image-name"><strong>{i + 1}. {item.file.name}</strong><small>{(item.file.size / 1048576).toFixed(2)} MB</small></div>
+          <div className="pdf-image-actions">
+            <button className="secondary" onClick={() => move(i, -1)} disabled={!i}>↑</button>
+            <button className="secondary" onClick={() => move(i, 1)} disabled={i === items.length - 1}>↓</button>
+            <button className="delete-button" onClick={() => remove(item.id)}>Remove</button>
+          </div>
+        </div>)}</div>
+        <div className="pdf-bottom">
+          <small>{items.length} image(s) · {pageMode === "fit" ? "multiple per page where they fit" : "one image per page"} · images never enlarged</small>
+          <button className="primary" onClick={makePdf} disabled={busy}>{busy ? "Creating and sharing..." : "Create & Share PDF in Room"}</button>
+        </div>
+      </>}
+    </> : <div className="pdf-created">
+      <p>Your PDF is now available in the Shared Files section below.</p>
+      <button className="primary" onClick={startAnother}>Make Another PDF</button>
+    </div>}
     {message && <div className="message">{message}</div>}
   </section>;
 }
