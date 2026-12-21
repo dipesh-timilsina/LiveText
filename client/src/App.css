@@ -442,3 +442,5 @@ footer span {
 .pdf-image-name strong{font-size:11px;overflow-wrap:anywhere}.pdf-image-name small,.pdf-bottom small{color:#8494ad;font-size:10px}
 .pdf-image-actions{display:flex;gap:5px}.pdf-image-actions button{padding:7px 9px}.pdf-bottom{display:flex;flex-direction:column;gap:12px;margin-top:14px}
 @media(max-width:600px){.attachments-header{flex-direction:column}.attachments-header .primary{width:100%}.attachment-item{align-items:flex-start;flex-direction:column}.attachment-actions{width:100%}.attachment-actions button{flex:1}.pdf-settings{grid-template-columns:1fr}.pdf-image-item{flex-wrap:wrap}.pdf-image-name{min-width:calc(100% - 70px)}.pdf-image-actions{width:100%}.pdf-image-actions button{flex:1}}
+
+.pdf-name-field input{margin:0;padding:10px 8px;font-size:12px;min-width:0}
