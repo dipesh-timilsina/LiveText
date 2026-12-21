@@ -643,7 +643,7 @@ app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
              LEFT JOIN attachments a ON a.room_key = r.room_key
              WHERE r.last_activity_at < NOW() - ($1::int * INTERVAL '1 day')
                AND NOT (r.room_key = ANY($2::text[]))
-             GROUP BY r.room_key
+             GROUP BY r.room_key, r.created_at, r.updated_at, r.last_activity_at
              ORDER BY r.last_activity_at ASC`,
             [days, activeRoomKeys]
         );
