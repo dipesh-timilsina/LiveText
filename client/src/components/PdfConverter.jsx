@@ -171,7 +171,7 @@ export default function PdfConverter({ onShare, onCreateRoomAndShare, hasRoom = 
         </div>
       </>}
     </> : <div className="pdf-created">
-      <p>Your PDF action is complete. {hasRoom ? "The shared copy is listed under Shared Files." : "You can now share it by creating a room."}</p>
+      <p>Your PDF is ready. {hasRoom ? "The shared copy is listed under Shared Files." : "You can make another PDF whenever you like."}</p>
       <button className="primary" onClick={startAnother}>Make Another PDF</button>
     </div>}
     {message && <div className="message">{message}</div>}
