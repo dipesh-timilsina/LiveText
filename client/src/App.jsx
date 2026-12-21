@@ -256,6 +256,19 @@ function App() {
         setUploading(false);
     };
 
+    // CREATE AND SHARE A PDF IN THE CURRENT ROOM
+    const handleSharePdf = async (blob, filename) => {
+        if (!roomKey) throw new Error("Join a room before sharing a PDF.");
+        const formData = new FormData();
+        formData.append("file", blob, filename);
+        const result = await attachmentRequest(
+            "/api/rooms/" + encodeURIComponent(roomKey) + "/attachments",
+            { method: "POST", body: formData }
+        );
+        setAttachments((previous) => [result.attachment, ...previous]);
+        setStatus(filename + " shared successfully in this room.");
+    };
+
     // DOWNLOAD FILE
     const handleDownload = async (attachment) => {
         try {
@@ -586,7 +599,7 @@ function App() {
 
                     </div>
 
-                    <PdfConverter />
+                    <PdfConverter onShare={handleSharePdf} />
 
                     {/* FILE SHARING SECTION */}
                     <section className="attachments-section">
