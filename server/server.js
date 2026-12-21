@@ -632,6 +632,9 @@ app.delete("/api/rooms/:roomKey", async (req, res) => {
 app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
     try {
         const days = Math.min(3650, Math.max(1, Number.parseInt(req.query.inactiveDays, 10) || 7));
+        const activeRoomKeys = Array.from(io.sockets.adapter.rooms.entries())
+            .filter(([key, members]) => isValidRoomKey(key) && members.size > 0)
+            .map(([key]) => key);
         const result = await pool.query(
             `SELECT r.room_key, r.created_at, r.updated_at, r.last_activity_at,
                     COUNT(a.id)::int AS attachment_count,
@@ -639,9 +642,10 @@ app.get("/api/admin/rooms", requireAdmin, async (req, res) => {
              FROM rooms r
              LEFT JOIN attachments a ON a.room_key = r.room_key
              WHERE r.last_activity_at < NOW() - ($1::int * INTERVAL '1 day')
+               AND NOT (r.room_key = ANY($2::text[]))
              GROUP BY r.room_key
              ORDER BY r.last_activity_at ASC`,
-            [days]
+            [days, activeRoomKeys]
         );
         res.json({ success: true, inactiveDays: days, rooms: result.rows });
     } catch (error) {
@@ -768,8 +772,16 @@ io.on("connection", (socket) => {
         }
     });
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
         console.log("User disconnected:", socket.id);
+        for (const roomKey of socket.rooms) {
+            if (!isValidRoomKey(roomKey)) continue;
+            try {
+                await pool.query("UPDATE rooms SET last_activity_at = NOW() WHERE room_key = $1", [roomKey]);
+            } catch (error) {
+                console.error("Could not update room activity on disconnect:", error);
+            }
+        }
     });
 });
 
