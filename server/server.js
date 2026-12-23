@@ -49,6 +49,7 @@ const allowedOrigins = [
     "https://sharelivetext.vercel.app",
     "https://synctext.vercel.app",
     "https://live-text-xi.vercel.app",
+    "https://synctext.dipeshtimilsina.com.np",
     process.env.CLIENT_URL?.replace(/\/$/, "")
 ].filter(Boolean);
 
