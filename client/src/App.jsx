@@ -24,10 +24,47 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const API_FILE_TYPES =
     ".pdf,.doc,.docx,.txt,.csv,.jpg,.jpeg,.png,.gif,.webp,.zip";
 
+const ROOM_STORAGE_KEY = "synctext.activeRoom.v1";
+
+function readStoredRoom() {
+    // The hidden admin page must never join a saved room.
+    if (window.location.pathname === "/_room-admin") return null;
+    try {
+        const saved = JSON.parse(localStorage.getItem(ROOM_STORAGE_KEY) || "null");
+        return saved && typeof saved.key === "string" &&
+            (/^\d{4}$/.test(saved.key) || /^[a-f0-9]{32}$/.test(saved.key))
+            ? { key: saved.key, createdAt: typeof saved.createdAt === "string" ? saved.createdAt : null }
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+function rememberRoom(session) {
+    try {
+        localStorage.setItem(ROOM_STORAGE_KEY, JSON.stringify(session));
+    } catch {
+        // Storage may be disabled by the browser; the current session still works.
+    }
+}
+
+function forgetRoom(session) {
+    try {
+        const saved = JSON.parse(localStorage.getItem(ROOM_STORAGE_KEY) || "null");
+        if (!session || (saved?.key === session.key && saved.createdAt === session.createdAt)) {
+            localStorage.removeItem(ROOM_STORAGE_KEY);
+        }
+    } catch {
+        // Storage may be disabled.
+    }
+}
+
 function App() {
+    const [initialSession] = useState(readStoredRoom);
     const [mode, setMode] = useState("create");
     const [roomKeyInput, setRoomKeyInput] = useState("");
-    const [roomKey, setRoomKey] = useState("");
+    const [roomKey, setRoomKey] = useState(initialSession?.key || "");
+    const [roomReady, setRoomReady] = useState(false);
     const [content, setContent] = useState("");
 
     const [loading, setLoading] = useState(false);
@@ -37,9 +74,12 @@ function App() {
 
     const [attachments, setAttachments] = useState([]);
     const [uploading, setUploading] = useState(false);
-    const [loadingFiles, setLoadingFiles] = useState(false);
+    const [loadingFiles, setLoadingFiles] = useState(Boolean(initialSession));
 
     const fileInputRef = useRef(null);
+    const activeSessionRef = useRef(initialSession);
+    const joinedSocketRef = useRef(null);
+    const attachmentRequestId = useRef(0);
 
     const firstSave = useRef(true);
     const pendingLocalSave = useRef(false);
@@ -64,22 +104,65 @@ function App() {
         return data;
     };
 
-    // LOAD ROOM ATTACHMENTS
-    const loadAttachments = async (key) => {
+    // Load the authoritative attachment list. Ignore responses from an old
+    // room or superseded requests, so fast uploads/deletes cannot bring back stale files.
+    const loadAttachments = async (key, showLoading = false) => {
+        const session = activeSessionRef.current;
+        if (!session || session.key !== key) return;
+        const requestId = ++attachmentRequestId.current;
+        const current = () => activeSessionRef.current === session &&
+            attachmentRequestId.current === requestId;
+        if (showLoading) setLoadingFiles(true);
         try {
-            setLoadingFiles(true);
-
             const result = await attachmentRequest(
                 `/api/rooms/${encodeURIComponent(key)}/attachments`
             );
-
-            setAttachments(result.attachments || []);
-
+            if (current()) setAttachments(result.attachments || []);
         } catch (err) {
-            setError(err.message || "Could not load shared files");
+            if (current() && showLoading) setError(err.message || "Could not load shared files");
         } finally {
-            setLoadingFiles(false);
+            if (current()) setLoadingFiles(false);
         }
+    };
+
+    const activateRoom = (key, joined, message) => {
+        const session = { key, createdAt: joined.createdAt || null };
+        activeSessionRef.current = session;
+        joinedSocketRef.current = socket.id;
+        ++attachmentRequestId.current;
+        rememberRoom(session);
+
+        firstSave.current = true;
+        pendingLocalSave.current = false;
+        localTypingUntil.current = 0;
+        setContent(joined.content || "");
+        setAttachments([]);
+        setLoadingFiles(true);
+        setRoomKey(key);
+        setRoomReady(socket.connected);
+        setSaveStatus(socket.connected ? "Saved" : "Reconnecting...");
+        setStatus(message);
+    };
+
+    const exitRoom = (message = "", errorMessage = "") => {
+        forgetRoom(activeSessionRef.current);
+        activeSessionRef.current = null;
+        joinedSocketRef.current = null;
+        ++attachmentRequestId.current;
+        firstSave.current = true;
+        pendingLocalSave.current = false;
+        localTypingUntil.current = 0;
+        setRoomReady(false);
+        setRoomKey("");
+        setRoomKeyInput("");
+        setContent("");
+        setAttachments([]);
+        setLoadingFiles(false);
+        setUploading(false);
+        setSaveStatus("Saved");
+        setStatus(message);
+        setError(errorMessage);
+        disconnectSocket();
     };
 
     // CREATE ROOM
@@ -88,22 +171,10 @@ function App() {
             setLoading(true);
             setError("");
             setStatus("");
-
             const result = await createRoom();
-
             connectSocket();
-
             const joined = await joinRoom(result.roomKey);
-
-            firstSave.current = true;
-            pendingLocalSave.current = false;
-            localTypingUntil.current = 0;
-
-            setContent(joined.content || "");
-            setAttachments([]);
-            setRoomKey(result.roomKey);
-            setStatus("Room created successfully");
-
+            activateRoom(result.roomKey, joined, "Room created successfully");
         } catch (err) {
             setError(err.message || "Could not create room");
             disconnectSocket();
@@ -115,31 +186,17 @@ function App() {
     // JOIN ROOM
     const handleJoinRoom = async () => {
         try {
-            if (!roomKeyInput.trim()) {
+            const key = roomKeyInput.trim();
+            if (!key) {
                 setError("Please enter a room key");
                 return;
             }
-
             setLoading(true);
             setError("");
             setStatus("");
-
             connectSocket();
-
-            const key = roomKeyInput.trim();
             const result = await joinRoom(key);
-
-            firstSave.current = true;
-            pendingLocalSave.current = false;
-            localTypingUntil.current = 0;
-
-            setContent(result.content || "");
-            setRoomKey(key);
-            setAttachments([]);
-            setStatus("Joined room successfully");
-
-            await loadAttachments(key);
-
+            activateRoom(key, result, "Joined room successfully");
         } catch (err) {
             setError(err.message || "Could not join room");
             disconnectSocket();
@@ -148,44 +205,126 @@ function App() {
         }
     };
 
-    // RECEIVE REAL-TIME TEXT UPDATES
+    // Restore the saved room on page load and rejoin after every Socket.IO
+    // reconnect. Joining is confirmed by the server before editing is enabled.
     useEffect(() => {
         if (!roomKey) return;
+        const session = activeSessionRef.current;
+        if (!session || session.key !== roomKey) return;
+        let cancelled = false;
+        let joiningSocket = null;
+        let retryTimer;
+        const current = () => !cancelled && activeSessionRef.current === session;
 
-        const handleTextUpdate = (newContent) => {
-            if (Date.now() < localTypingUntil.current) {
+        const resumeRoom = async () => {
+            if (!current() || !socket.connected) return;
+            const connectionId = socket.id;
+            if (joinedSocketRef.current === connectionId) {
+                loadAttachments(roomKey, true);
                 return;
             }
+            if (joiningSocket === connectionId) return;
+            joiningSocket = connectionId;
+            try {
+                const joined = await joinRoom(roomKey, session.createdAt);
+                if (!current() || socket.id !== connectionId) return;
+                session.createdAt = joined.createdAt || session.createdAt;
+                rememberRoom(session);
+                joinedSocketRef.current = connectionId;
+                firstSave.current = true;
+                pendingLocalSave.current = false;
+                localTypingUntil.current = 0;
+                setContent(joined.content || "");
+                setRoomReady(true);
+                setSaveStatus("Saved");
+                setError("");
+                setStatus("Room connected");
+                loadAttachments(roomKey, true);
+            } catch (err) {
+                if (!current() || socket.id !== connectionId) return;
+                if (["ROOM_NOT_FOUND", "ROOM_REPLACED", "INVALID_ROOM"].includes(err.code)) {
+                    exitRoom("", "Your saved room no longer exists.");
+                } else {
+                    setRoomReady(false);
+                    setError("Could not reconnect yet. Retrying automatically...");
+                    clearTimeout(retryTimer);
+                    retryTimer = setTimeout(resumeRoom, 5000);
+                }
+            } finally {
+                if (joiningSocket === connectionId) joiningSocket = null;
+            }
+        };
 
+        const handleTextUpdate = (newContent) => {
+            if (!current() || Date.now() < localTypingUntil.current) return;
             pendingLocalSave.current = false;
             setContent(newContent);
             setSaveStatus("Synced");
         };
 
-        const handleRoomDeleted = () => {
-            pendingLocalSave.current = false;
-
-            setRoomKey("");
-            setContent("");
-            setAttachments([]);
-            setStatus("");
-            setError("This room has been deleted.");
-
-            disconnectSocket();
+        const handleAttachmentsChanged = (event) => {
+            if (current() && event?.roomKey === roomKey) loadAttachments(roomKey);
         };
 
-        socket.on("text-updated", handleTextUpdate);
-        socket.on("room-deleted", handleRoomDeleted);
+        const handleRoomDeleted = (event) => {
+            if (current() && (!event?.roomKey || event.roomKey === roomKey)) {
+                exitRoom("", "This room has been deleted.");
+            }
+        };
 
+        const handleDisconnect = () => {
+            if (!current()) return;
+            joinedSocketRef.current = null;
+            setRoomReady(false);
+            setSaveStatus("Reconnecting...");
+            setStatus("Connection lost. Reconnecting...");
+        };
+
+        const handleConnectError = () => {
+            if (current()) setStatus("Reconnecting to your room...");
+        };
+
+        const refreshOnReturn = () => {
+            if (!current() || document.visibilityState === "hidden") return;
+            if (!socket.connected) connectSocket();
+            else if (joinedSocketRef.current === socket.id) loadAttachments(roomKey);
+            else resumeRoom();
+        };
+
+        socket.on("connect", resumeRoom);
+        socket.on("connect_error", handleConnectError);
+        socket.on("disconnect", handleDisconnect);
+        socket.on("text-updated", handleTextUpdate);
+        socket.on("attachments-changed", handleAttachmentsChanged);
+        socket.on("room-deleted", handleRoomDeleted);
+        window.addEventListener("focus", refreshOnReturn);
+        window.addEventListener("online", refreshOnReturn);
+        document.addEventListener("visibilitychange", refreshOnReturn);
+
+        if (socket.connected) resumeRoom();
+        else connectSocket();
+
+        // A low-frequency visible-tab refresh also recovers any missed notification.
+        const refreshTimer = setInterval(refreshOnReturn, 30000);
         return () => {
+            cancelled = true;
+            clearTimeout(retryTimer);
+            clearInterval(refreshTimer);
+            socket.off("connect", resumeRoom);
+            socket.off("connect_error", handleConnectError);
+            socket.off("disconnect", handleDisconnect);
             socket.off("text-updated", handleTextUpdate);
+            socket.off("attachments-changed", handleAttachmentsChanged);
             socket.off("room-deleted", handleRoomDeleted);
+            window.removeEventListener("focus", refreshOnReturn);
+            window.removeEventListener("online", refreshOnReturn);
+            document.removeEventListener("visibilitychange", refreshOnReturn);
         };
     }, [roomKey]);
 
     // AUTOMATICALLY SAVE TEXT
     useEffect(() => {
-        if (!roomKey) return;
+        if (!roomKey || !roomReady) return;
 
         if (firstSave.current) {
             firstSave.current = false;
@@ -199,19 +338,23 @@ function App() {
         pendingLocalSave.current = false;
         setSaveStatus("Syncing...");
 
+        const session = activeSessionRef.current;
         const timer = setTimeout(async () => {
+            if (activeSessionRef.current !== session) return;
             try {
                 await sendText(roomKey, content);
-                setSaveStatus("Saved");
+                if (activeSessionRef.current === session) setSaveStatus("Saved");
             } catch (err) {
-                setSaveStatus("Save failed");
-                setError(err.message || "Could not synchronize text");
+                if (activeSessionRef.current === session) {
+                    setSaveStatus("Save failed");
+                    setError(err.message || "Could not synchronize text");
+                }
             }
         }, 400);
 
         return () => clearTimeout(timer);
 
-    }, [content, roomKey]);
+    }, [content, roomKey, roomReady]);
 
     // HANDLE LOCAL TYPING
     const handleEditorChange = (e) => {
@@ -225,7 +368,8 @@ function App() {
     // UPLOAD MULTIPLE FILES
     const handleFileUpload = async (e) => {
         const files = Array.from(e.target.files || []);
-        if (!files.length || !roomKey) return;
+        if (!files.length || !roomKey || !roomReady) return;
+        const session = activeSessionRef.current;
         e.target.value = "";
         const valid = files.filter((file) => file.size <= MAX_FILE_SIZE);
         const rejected = files.length - valid.length;
@@ -238,20 +382,24 @@ function App() {
         let uploaded = 0;
         const failures = [];
         for (const file of valid) {
+            if (activeSessionRef.current !== session) return;
             try {
                 setStatus("Uploading " + (uploaded + 1) + " of " + valid.length + ": " + file.name);
                 const formData = new FormData();
                 formData.append("file", file);
-                const result = await attachmentRequest(
+                await attachmentRequest(
                     "/api/rooms/" + encodeURIComponent(roomKey) + "/attachments",
                     { method: "POST", body: formData }
                 );
-                setAttachments((previous) => [result.attachment, ...previous]);
+                if (activeSessionRef.current !== session) return;
+                // Fetch the same authoritative list other room members receive.
+                loadAttachments(roomKey);
                 uploaded += 1;
             } catch (uploadError) {
                 failures.push(file.name + ": " + uploadError.message);
             }
         }
+        if (activeSessionRef.current !== session) return;
         setStatus(uploaded + " of " + valid.length + " file(s) uploaded successfully.");
         if (failures.length) setError(failures.join(" | "));
         setUploading(false);
@@ -259,18 +407,22 @@ function App() {
 
     // UPLOAD A GENERATED PDF TO A ROOM
     const uploadPdfToRoom = async (key, blob, filename) => {
+        const session = activeSessionRef.current;
+        if (!session || session.key !== key) throw new Error("No active room.");
         const formData = new FormData();
         formData.append("file", blob, filename);
-        const result = await attachmentRequest(
+        await attachmentRequest(
             "/api/rooms/" + encodeURIComponent(key) + "/attachments",
             { method: "POST", body: formData }
         );
-        setAttachments((previous) => [result.attachment, ...previous]);
-        setStatus(filename + " shared successfully in this room.");
+        if (activeSessionRef.current === session) {
+            loadAttachments(key);
+            setStatus(filename + " shared successfully in this room.");
+        }
     };
 
     const handleSharePdf = async (blob, filename) => {
-        if (!roomKey) throw new Error("There is no active room to share this PDF in.");
+        if (!roomKey || !roomReady) throw new Error("Wait for the room to reconnect before sharing.");
         await uploadPdfToRoom(roomKey, blob, filename);
     };
 
@@ -282,16 +434,13 @@ function App() {
             const result = await createRoom();
             connectSocket();
             const joined = await joinRoom(result.roomKey);
-            firstSave.current = true;
-            pendingLocalSave.current = false;
-            localTypingUntil.current = 0;
-            setContent(joined.content || "");
-            setAttachments([]);
-            setRoomKey(result.roomKey);
+            activateRoom(result.roomKey, joined, "Room created successfully");
             await uploadPdfToRoom(result.roomKey, blob, filename);
-            setStatus("Room created. " + filename + " is now shared with anyone who has the room key.");
+            if (activeSessionRef.current?.key === result.roomKey) {
+                setStatus("Room created. " + filename + " is now shared with anyone who has the room key.");
+            }
         } catch (err) {
-            disconnectSocket();
+            if (!activeSessionRef.current) disconnectSocket();
             throw err;
         } finally {
             setLoading(false);
@@ -300,6 +449,8 @@ function App() {
 
     // DOWNLOAD FILE
     const handleDownload = async (attachment) => {
+        if (!roomReady) return;
+        const session = activeSessionRef.current;
         try {
             setError("");
 
@@ -307,6 +458,7 @@ function App() {
                 `/api/rooms/${encodeURIComponent(roomKey)}/attachments/${attachment.id}/download`
             );
 
+            if (activeSessionRef.current !== session) return;
             window.open(
                 result.downloadUrl,
                 "_blank",
@@ -316,7 +468,7 @@ function App() {
             setStatus(`Downloading ${attachment.file_name}`);
 
         } catch (err) {
-            setError(err.message || "Could not download file");
+            if (activeSessionRef.current === session) setError(err.message || "Could not download file");
         }
     };
 
@@ -326,7 +478,8 @@ function App() {
             `Are you sure you want to delete "${attachment.file_name}"?`
         );
 
-        if (!confirmed) return;
+        if (!confirmed || !roomReady) return;
+        const session = activeSessionRef.current;
 
         try {
             setError("");
@@ -338,14 +491,13 @@ function App() {
                 }
             );
 
-            setAttachments((previous) =>
-                previous.filter((file) => file.id !== attachment.id)
-            );
-
-            setStatus("File deleted successfully");
+            if (activeSessionRef.current === session) {
+                loadAttachments(roomKey);
+                setStatus("File deleted successfully");
+            }
 
         } catch (err) {
-            setError(err.message || "Could not delete file");
+            if (activeSessionRef.current === session) setError(err.message || "Could not delete file");
         }
     };
 
@@ -417,7 +569,7 @@ function App() {
 
     // CLEAR TEXT
     const clearText = () => {
-        if (window.confirm("Are you sure you want to clear all shared text?")) {
+        if (roomReady && window.confirm("Are you sure you want to clear all shared text?")) {
             localTypingUntil.current = Date.now() + 1200;
             pendingLocalSave.current = true;
 
@@ -429,46 +581,29 @@ function App() {
 
     // DELETE ROOM
     const handleDeleteRoom = async () => {
-        if (!window.confirm(
+        if (!roomReady || !window.confirm(
             "Permanently delete this room, its text, and all uploaded files?"
-        )) {
-            return;
-        }
-
+        )) return;
+        const session = activeSessionRef.current;
         try {
             setLoading(true);
             setError("");
-
             await deleteRoom(roomKey);
-
-            pendingLocalSave.current = false;
-
-            setRoomKey("");
-            setContent("");
-            setAttachments([]);
-            setStatus("Room deleted successfully");
-
-            disconnectSocket();
-
+            // The server also broadcasts deletion. Do not clear a different room.
+            if (activeSessionRef.current === session) exitRoom("Room deleted successfully");
+            else if (!activeSessionRef.current) {
+                setError("");
+                setStatus("Room deleted successfully");
+            }
         } catch (err) {
-            setError(err.message || "Could not delete room");
+            if (activeSessionRef.current === session) setError(err.message || "Could not delete room");
         } finally {
             setLoading(false);
         }
     };
 
-    // LEAVE ROOM
-    const handleLeaveRoom = () => {
-        pendingLocalSave.current = false;
-
-        setRoomKey("");
-        setContent("");
-        setAttachments([]);
-        setStatus("");
-        setError("");
-
-        disconnectSocket();
-    };
+    // LEAVE ROOM: this only ends the local session, not the actual room.
+    const handleLeaveRoom = () => exitRoom();
 
     if (window.location.pathname === "/_room-admin") return <AdminPortal />;
 
@@ -574,11 +709,11 @@ function App() {
 
                         <div>
                             <h2>Shared Text Room</h2>
-                            <p>Anyone with this key can edit the text.</p>
+                            <p>{roomReady ? "Anyone with this key can edit the text." : "Restoring your room. Please wait, or leave to return to the home page."}</p>
                         </div>
 
                         <span className="live-indicator">
-                            <span></span> Live
+                            <span></span> {roomReady ? "Live" : "Reconnecting..."}
                         </span>
 
                     </div>
@@ -612,6 +747,7 @@ function App() {
                         value={content}
                         onChange={handleEditorChange}
                         spellCheck="false"
+                        disabled={!roomReady}
                     />
 
                     <div className="editor-actions">
@@ -626,6 +762,7 @@ function App() {
                         <button
                             className="secondary"
                             onClick={clearText}
+                            disabled={!roomReady}
                         >
                             Clear Text
                         </button>
@@ -649,7 +786,7 @@ function App() {
                             <button
                                 className="primary"
                                 onClick={() => fileInputRef.current?.click()}
-                                disabled={uploading || loading}
+                                disabled={uploading || loading || !roomReady}
                             >
                                 {uploading ? "Uploading..." : "+ Upload Files"}
                             </button>
@@ -719,6 +856,7 @@ function App() {
                                             <button
                                                 className="secondary"
                                                 onClick={() => handleDownload(attachment)}
+                                                disabled={!roomReady}
                                             >
                                                 Download
                                             </button>
@@ -726,6 +864,7 @@ function App() {
                                             <button
                                                 className="delete-button"
                                                 onClick={() => handleDeleteAttachment(attachment)}
+                                                disabled={!roomReady}
                                             >
                                                 Delete
                                             </button>
@@ -754,7 +893,7 @@ function App() {
                         <button
                             className="delete-button"
                             onClick={handleDeleteRoom}
-                            disabled={loading}
+                            disabled={loading || !roomReady}
                         >
                             Delete Room
                         </button>

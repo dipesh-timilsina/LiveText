@@ -380,6 +380,9 @@ app.post(
                 ]
             );
 
+            // Only notify this room after storage and database writes succeed.
+            io.to(roomKey).emit("attachments-changed", { roomKey });
+
             res.status(201).json({
                 success: true,
                 message: "File uploaded successfully",
@@ -558,6 +561,8 @@ app.delete(
                 [attachmentId, roomKey]
             );
 
+            io.to(roomKey).emit("attachments-changed", { roomKey });
+
             res.json({
                 success: true,
                 message: "Attachment deleted successfully"
@@ -611,7 +616,8 @@ app.delete("/api/rooms/:roomKey", async (req, res) => {
             });
         }
 
-        io.to(roomKey).emit("room-deleted");
+        io.to(roomKey).emit("room-deleted", { roomKey });
+        io.in(roomKey).socketsLeave(roomKey);
 
         res.json({
             success: true,
@@ -678,7 +684,8 @@ app.delete("/api/admin/rooms/:roomKey", requireAdmin, async (req, res) => {
         if (!result.rows.length) {
             return res.status(404).json({ success: false, message: "Room not found" });
         }
-        io.to(roomKey).emit("room-deleted");
+        io.to(roomKey).emit("room-deleted", { roomKey });
+        io.in(roomKey).socketsLeave(roomKey);
         res.json({ success: true, message: "Inactive room and its files deleted" });
     } catch (error) {
         console.error("Admin room deletion failed:", error);
@@ -690,33 +697,54 @@ app.delete("/api/admin/rooms/:roomKey", requireAdmin, async (req, res) => {
 io.on("connection", (socket) => {
     console.log("User connected:", socket.id);
 
-    socket.on("join-room", async (roomKey, callback) => {
+    socket.on("join-room", async (request, callback) => {
+        // Older clients pass the key as a string. Returning clients also pass
+        // the room's creation timestamp so a recycled key cannot restore a different room.
+        const roomKey = typeof request === "string" ? request : request?.roomKey;
+        const savedCreatedAt = typeof request === "object" ? request?.createdAt : null;
         try {
             if (!isValidRoomKey(roomKey)) {
                 return callback?.({
                     success: false,
+                    code: "INVALID_ROOM",
                     message: "Invalid room key"
                 });
             }
 
             const result = await pool.query(
-                "SELECT content FROM rooms WHERE room_key = $1",
+                "SELECT content, created_at FROM rooms WHERE room_key = $1",
                 [roomKey]
             );
 
             if (result.rows.length === 0) {
                 return callback?.({
                     success: false,
+                    code: "ROOM_NOT_FOUND",
                     message: "Room not found"
                 });
             }
 
-            socket.join(roomKey);
+            const createdAt = new Date(result.rows[0].created_at).toISOString();
+            if (savedCreatedAt && savedCreatedAt !== createdAt) {
+                return callback?.({
+                    success: false,
+                    code: "ROOM_REPLACED",
+                    message: "The saved room no longer exists"
+                });
+            }
+            // A connection should receive updates from only its active room.
+            for (const previousRoom of socket.rooms) {
+                if (previousRoom !== roomKey && isValidRoomKey(previousRoom)) {
+                    await socket.leave(previousRoom);
+                }
+            }
+            await socket.join(roomKey);
             await pool.query("UPDATE rooms SET last_activity_at = NOW() WHERE room_key = $1", [roomKey]);
 
             callback?.({
                 success: true,
-                content: result.rows[0].content
+                content: result.rows[0].content,
+                createdAt
             });
 
         } catch (error) {

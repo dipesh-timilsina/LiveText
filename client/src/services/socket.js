@@ -18,18 +18,25 @@ export function connectSocket() {
 }
 
 export function disconnectSocket() {
-    if (socket.connected) {
-        socket.disconnect();
-    }
+    // Also cancel an in-flight connection or automatic reconnect.
+    socket.disconnect();
 }
 
-export function joinRoom(roomKey) {
+export function joinRoom(roomKey, createdAt = null) {
     return new Promise((resolve, reject) => {
-        socket.emit("join-room", roomKey, (response) => {
-            if (response?.success) {
+        const request = createdAt ? { roomKey, createdAt } : roomKey;
+        socket.timeout(20000).emit("join-room", request, (timeoutError, response) => {
+            if (timeoutError) {
+                reject(new Error("Connection timed out. Please try again."));
+            } else if (response?.success) {
                 resolve(response);
             } else {
-                reject(new Error(response?.message || "Unable to join room"));
+                const error = new Error(response?.message || "Unable to join room");
+                error.code = response?.code || (
+                    response?.message === "Room not found" ? "ROOM_NOT_FOUND" :
+                    response?.message === "Invalid room key" ? "INVALID_ROOM" : null
+                );
+                reject(error);
             }
         });
     });
@@ -37,8 +44,14 @@ export function joinRoom(roomKey) {
 
 export function sendText(roomKey, content) {
     return new Promise((resolve, reject) => {
-        socket.emit("edit-text", { roomKey, content }, (response) => {
-            if (response?.success) {
+        if (!socket.connected) {
+            reject(new Error("Connection lost. Please wait for reconnection."));
+            return;
+        }
+        socket.timeout(20000).emit("edit-text", { roomKey, content }, (timeoutError, response) => {
+            if (timeoutError) {
+                reject(new Error("Text synchronization timed out."));
+            } else if (response?.success) {
                 resolve(response);
             } else {
                 reject(new Error(response?.message || "Unable to save text"));
